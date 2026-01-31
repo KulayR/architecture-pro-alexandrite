@@ -1,0 +1,58 @@
+@startuml
+title Sequence Diagram: MES Order Operations with Cache-Aside
+
+actor Operator
+participant "MES Web" as UI
+participant "MES API" as API
+participant "Redis Cache" as Cache
+database "MES DB" as DB
+
+== Сценарий 1: Чтение списка заказов (Dashboard) ==
+Operator -> UI: Открывает список "Новые заказы"
+UI -> API: GET /orders?status=MANUFACTURING_APPROVED
+activate API
+
+API -> Cache: GET orders:status:approved:page:1
+activate Cache
+
+alt Cache Hit (Данные есть)
+    Cache --> API: JSON list of orders
+else Cache Miss (Данных нет)
+    Cache --> API: null
+    API -> DB: SELECT * FROM orders WHERE status='...'
+    activate DB
+    DB --> API: Return Data
+    deactivate DB
+    API -> Cache: SET orders:status:approved:page:1 (TTL 5 min)
+end
+deactivate Cache
+
+API --> UI: Отображение списка
+deactivate API
+
+== Сценарий 2: Изменение статуса (Инвалидация) ==
+Operator -> UI: Нажимает "Взять в работу"
+UI -> API: POST /orders/{id}/start
+activate API
+
+API -> DB: UPDATE orders SET status='STARTED' WHERE id={id}
+activate DB
+DB --> API: Success
+deactivate DB
+
+note right of API
+  **Инвалидация кэша:**
+  Так как состав списков изменился,
+  мы удаляем старые данные из кэша.
+end note
+
+API -> Cache: DEL orders:status:approved:page:1
+API -> Cache: DEL orders:status:started:page:1
+activate Cache
+Cache --> API: OK
+deactivate Cache
+
+API --> UI: Обновленный статус (200 OK)
+deactivate API
+
+@enduml
